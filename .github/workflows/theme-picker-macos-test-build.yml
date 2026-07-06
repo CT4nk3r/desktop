@@ -1,0 +1,80 @@
+name: Theme picker macOS test build
+
+on:
+  push:
+    branches:
+      - codex/theme-picker-spectrum-build
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned Apple silicon DMG
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: always
+      SURFER_COMPAT: aarch64
+      SURFER_PLATFORM: darwin
+      ZEN_GA_DISABLE_PGO: true
+      ZEN_RELEASE_BRANCH: release
+
+    steps:
+      - name: Checkout fork branch
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+
+      - name: Install build dependencies
+        run: |
+          brew install cairo gnu-tar mercurial watchman
+          python3 -m pip install --user setuptools mercurial
+          rustup toolchain install "$(cat .rust-toolchain)" --profile minimal
+          rustup default "$(cat .rust-toolchain)"
+          rustup target add aarch64-apple-darwin
+          npm ci
+
+      - name: Configure unofficial test build
+        run: npm run surfer -- ci --brand release --display-version 1.21.5b-spectrum-test
+
+      - name: Download Firefox source
+        run: npm run download
+
+      - name: Import Zen sources
+        run: npm run import
+
+      - name: Bootstrap Firefox build tools
+        run: |
+          cd engine
+          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          ./mach --no-interactive bootstrap --application-choice browser --exclude macos-sdk || true
+
+      - name: Build language packs
+        run: sh scripts/download-language-packs.sh
+
+      - name: Build Zen without PGO
+        run: bash .github/workflows/src/release-build.sh
+
+      - name: Package unsigned DMG
+        env:
+          ZEN_RELEASE: 1
+        run: npm run package
+
+      - name: Collect DMG
+        run: mv dist/*.dmg zen-theme-picker-aarch64-test.dmg
+
+      - name: Upload test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: zen-theme-picker-aarch64-test
+          path: zen-theme-picker-aarch64-test.dmg
+          retention-days: 7
+          if-no-files-found: error
